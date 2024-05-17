@@ -15,10 +15,14 @@ export class FirestoreUnitOfWork implements IUnitOfWork<WriteBatch> {
         return this._batch !== undefined && this._batch !== null;
     }
 
-    constructor(public readonly firestore: Firestore) {}
+    constructor(public readonly client: Firestore) {}
+
+    public async make(): Promise<WriteBatch> {
+        return this.client.batch();
+    }
 
     public async initialize(): Promise<void> {
-        this._batch = this.firestore.batch();
+        this._batch = await this.make();
     }
 
     public async commit(): Promise<void> {
