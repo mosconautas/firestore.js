@@ -84,72 +84,160 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         };
     }
 
-    protected async _insert(entity: T, context?: object): Promise<{ inserted: boolean; entity: T }> {
-        const schema = await this._toJSON(entity, Object.assign({ isCreate: true }, context));
+    public async insert(entity: T, context?: object): Promise<{ inserted: boolean; entity: T }>;
+    public async insert(entities: T[], context?: object): Promise<{ inserted: boolean; entity: T }[]>;
+    public async insert(
+        entityOrList: T | T[],
+        context?: object
+    ): Promise<{ inserted: boolean; entity: T } | { inserted: boolean; entity: T }[]> {
+        if (Array.isArray(entityOrList)) {
+            const transaction = this._client.batch();
+
+            for (const entity of entityOrList) {
+                transaction.create(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+            }
+
+            return await transaction.commit().then((result) => {
+                return result.map((x, i) => ({
+                    entity: entityOrList[i],
+                    inserted: x.writeTime !== null,
+                }));
+            });
+        }
+
+        const schema = await this._toJSON(entityOrList, Object.assign({ isCreate: true }, context));
 
         if (this._unitOfWork?.isInitialized) {
-            this._unitOfWork.transaction.create(this._collection.doc(entity.id.toString()), schema);
+            this._unitOfWork.transaction.create(this._collection.doc(entityOrList.id.toString()), schema);
 
-            return { inserted: true, entity: entity };
+            return { inserted: true, entity: entityOrList };
         }
 
         return await this._collection
-            .doc(entity.id.toString())
+            .doc(entityOrList.id.toString())
             .create(schema)
             .then((result) => ({
-                entity: entity,
+                entity: entityOrList,
                 inserted: result.writeTime !== null,
             }));
     }
 
-    protected async _update(entity: T, context?: object): Promise<{ updated: boolean; entity: T }> {
-        const schema = await this._toJSON(entity, context);
+    public update(entity: T, context?: object): Promise<{ updated: boolean; entity: T }>;
+    public update(entities: T[], context?: object): Promise<{ updated: boolean; entity: T }[]>;
+    public async update(
+        entityOrList: T | T[],
+        context?: object
+    ): Promise<{ updated: boolean; entity: T } | { updated: boolean; entity: T }[]> {
+        if (Array.isArray(entityOrList)) {
+            const transaction = this._client.batch();
+
+            for (const entity of entityOrList) {
+                transaction.update(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+            }
+
+            return await transaction.commit().then((result) => {
+                return result.map((x, i) => ({
+                    entity: entityOrList[i],
+                    updated: x.writeTime !== null,
+                }));
+            });
+        }
+
+        const schema = await this._toJSON(entityOrList, context);
 
         if (this._unitOfWork?.isInitialized) {
-            this._unitOfWork.transaction.update(this._collection.doc(entity.id.toString()), schema);
+            this._unitOfWork.transaction.update(this._collection.doc(entityOrList.id.toString()), schema);
 
-            return { updated: true, entity: entity };
+            return { updated: true, entity: entityOrList };
         }
 
         return await this._collection
-            .doc(entity.id.toString())
+            .doc(entityOrList.id.toString())
             .update(schema)
             .then((result) => ({
-                entity: entity,
+                entity: entityOrList,
                 updated: result.writeTime !== null,
             }));
     }
 
-    protected async _upsert(entity: T, context?: any): Promise<{ saved: boolean; entity: T }> {
-        const schema = await this._toJSON(entity, context);
+    public save(entity: T, context?: any): Promise<{ saved: boolean; entity: T }>;
+    public save(entities: T[], context?: any): Promise<{ saved: boolean; entity: T }[]>;
+    public async save(
+        entityOrList: T | T[],
+        context?: object
+    ): Promise<{ saved: boolean; entity: T } | { saved: boolean; entity: T }[]> {
+        if (Array.isArray(entityOrList)) {
+            const transaction = this._client.batch();
+
+            for (const entity of entityOrList) {
+                transaction.set(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+            }
+
+            return await transaction.commit().then((result) => {
+                return result.map((x, i) => ({
+                    entity: entityOrList[i],
+                    saved: x.writeTime !== null,
+                }));
+            });
+        }
+
+        const schema = await this._toJSON(entityOrList, context);
 
         if (this._unitOfWork?.isInitialized) {
-            this._unitOfWork.transaction.set(this._collection.doc(entity.id.toString()), schema);
+            this._unitOfWork.transaction.set(this._collection.doc(entityOrList.id.toString()), schema);
 
-            return { saved: true, entity: entity };
+            return { saved: true, entity: entityOrList };
         }
 
         return await this._collection
-            .doc(entity.id.toString())
+            .doc(entityOrList.id.toString())
             .set(schema)
             .then((result) => ({
-                entity: entity,
+                entity: entityOrList,
                 saved: result.writeTime !== null,
             }));
     }
 
-    protected async _delete(entity: T): Promise<{ deleted: boolean; entity: T }> {
-        const deleted = await this.deleteById(entity.id);
+    public delete(entity: T, context?: object): Promise<{ deleted: boolean; entity: T }>;
+    public delete(entities: T[], context?: object): Promise<{ deleted: boolean; entity: T }[]>;
+    public async delete(
+        entityOrList: T | T[],
+        context?: object
+    ): Promise<{ deleted: boolean; entity: T } | { deleted: boolean; entity: T }[]> {
+        if (Array.isArray(entityOrList)) {
+            return await this.deleteById(entityOrList.map((entity) => entity.id.toString())).then((result) => {
+                return result.map((deleted, i) => ({
+                    entity: entityOrList[i],
+                    deleted: deleted,
+                }));
+            });
+        }
+
+        const deleted = await this.deleteById(entityOrList.id);
 
         return {
-            entity: entity,
+            entity: entityOrList,
             deleted: deleted,
         };
     }
 
-    protected async _deleteById(id: string | number): Promise<boolean> {
+    public async deleteById(id: string | number): Promise<boolean>;
+    public async deleteById(ids: Array<string | number>): Promise<boolean[]>;
+    public async deleteById(ids: string | number | Array<string | number>): Promise<boolean | boolean[]> {
+        if (Array.isArray(ids)) {
+            const transaction = this._client.batch();
+
+            for (const id of ids) {
+                transaction.delete(this._collection.doc(id.toString()));
+            }
+
+            return await transaction.commit().then((result) => {
+                return result.map((x) => x.writeTime !== null);
+            });
+        }
+
         if (this._unitOfWork?.isInitialized) {
-            this._unitOfWork.transaction.delete(this._collection.doc(id.toString()), {
+            this._unitOfWork.transaction.delete(this._collection.doc(ids.toString()), {
                 exists: true,
             });
 
@@ -157,75 +245,9 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         }
 
         return await this._collection
-            .doc(id.toString())
+            .doc(ids.toString())
             .delete({ exists: true })
             .then((result) => result.writeTime !== null);
-    }
-
-    protected async _insertes(entities: T[], context?: object): Promise<{ inserted: boolean; entity: T }[]> {
-        const transaction = this._client.batch();
-
-        for (const entity of entities) {
-            transaction.create(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
-        }
-
-        return await transaction.commit().then((result) => {
-            return result.map((x, i) => ({
-                entity: entities[i],
-                inserted: x.writeTime !== null,
-            }));
-        });
-    }
-
-    protected async _updates(entities: T[], context?: object): Promise<{ updated: boolean; entity: T }[]> {
-        const transaction = this._client.batch();
-
-        for (const entity of entities) {
-            transaction.update(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
-        }
-
-        return await transaction.commit().then((result) => {
-            return result.map((x, i) => ({
-                entity: entities[i],
-                updated: x.writeTime !== null,
-            }));
-        });
-    }
-
-    protected async _upserts(entities: T[], context?: object): Promise<{ saved: boolean; entity: T }[]> {
-        const transaction = this._client.batch();
-
-        for (const entity of entities) {
-            transaction.set(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
-        }
-
-        return await transaction.commit().then((result) => {
-            return result.map((x, i) => ({
-                entity: entities[i],
-                saved: x.writeTime !== null,
-            }));
-        });
-    }
-
-    protected async _deletes(entities: T[], context?: object): Promise<{ deleted: boolean; entity: T }[]> {
-        return await this._deleteByIds(entities.map((entity) => entity.id.toString())).then((result) => {
-            return result.map((deleted, i) => ({
-                entity: entities[i],
-                deleted: deleted,
-            }));
-        });
-    }
-
-    protected async _deleteByIds(ids: Array<string | number>): Promise<boolean[]> {
-        const transaction = this._client.batch();
-
-        for (const id of ids) {
-            transaction.delete(this._collection.doc(id.toString()));
-        }
-
-        return await transaction.commit().then((result) => {
-            return result.map((x) => x.writeTime !== null);
-        });
     }
 
     protected _filter(query: Query, filter?: Filter<T>) {
