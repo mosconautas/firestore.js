@@ -1,7 +1,15 @@
-import type { CollectionReference, Firestore, Query, WhereFilterOp, WriteBatch } from "@google-cloud/firestore";
+import type {
+    CollectionReference,
+    Firestore,
+    OrderByDirection,
+    Query,
+    WhereFilterOp,
+    WriteBatch,
+} from "@google-cloud/firestore";
 import {
+    ComparisonOperator,
+    IDatabase,
     RepositoryBase,
-    type Conditions,
     type Filter,
     type FilterMany,
     type FilterPage,
@@ -9,6 +17,7 @@ import {
     type IUnitOfWork,
     type IWriteRepository,
     type Page,
+    type Predicate,
 } from "@mosconautas/database";
 import { FirestoreCoerce } from "./firestore.coerce";
 import { FirestoreMapper } from "./firestore.mapper";
@@ -18,21 +27,21 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
     implements IReadRepository<T>, IWriteRepository<T>
 {
     constructor(
-        protected readonly _client: Firestore,
-        protected readonly _mapper: FirestoreMapper<T, S>,
-        protected readonly _collection: CollectionReference<S>,
-        protected readonly _unitOfWork?: IUnitOfWork<WriteBatch>
+        public readonly db: IDatabase<Firestore>,
+        public readonly mapper: FirestoreMapper<T, S>,
+        public readonly collection: CollectionReference<S>,
+        public readonly unitOfWork?: IUnitOfWork<WriteBatch>
     ) {
-        super(_mapper);
+        super(mapper);
 
-        if (!(_mapper instanceof FirestoreMapper)) {
+        if (!(mapper instanceof FirestoreMapper)) {
             throw new Error("Mapper must be an instance of FirestoreMapper");
         }
     }
 
     public async find(filter?: FilterMany<T>): Promise<T[]> {
         const pageSize = super._resolvePageSize(filter);
-        const snapshot = await this._filter(this._collection.limit(pageSize), filter).get();
+        const snapshot = await this._filter(this.collection.limit(pageSize), filter).get();
         if (snapshot.empty) {
             return [];
         }
@@ -53,7 +62,7 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
     }
 
     public async findOne(filter: Filter<T>): Promise<T | null> {
-        const snapshot = await this._filter(this._collection.limit(1), filter).get();
+        const snapshot = await this._filter(this.collection.limit(1), filter).get();
 
         if (snapshot.empty) {
             return null;
@@ -66,7 +75,7 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         const page = Number.isNaN(filter?.page) ? 0 : filter?.page ?? 0;
         const pageSize = super._resolvePageSize(filter);
 
-        let query = this._collection.limit(pageSize);
+        let query = this.collection.limit(pageSize);
         if (page > 0) {
             query = query.offset(pageSize * page);
         }
@@ -91,10 +100,10 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         context?: object
     ): Promise<{ inserted: boolean; entity: T } | { inserted: boolean; entity: T }[]> {
         if (Array.isArray(entityOrList)) {
-            const transaction = this._client.batch();
+            const transaction = this.db.client.batch();
 
             for (const entity of entityOrList) {
-                transaction.create(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+                transaction.create(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context));
             }
 
             return await transaction.commit().then((result) => {
@@ -107,13 +116,13 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
 
         const schema = await this._toJSON(entityOrList, Object.assign({ isCreate: true }, context));
 
-        if (this._unitOfWork?.isInitialized) {
-            this._unitOfWork.transaction.create(this._collection.doc(entityOrList.id.toString()), schema);
+        if (this.unitOfWork?.isInitialized) {
+            this.unitOfWork.transaction.create(this.collection.doc(entityOrList.id.toString()), schema);
 
             return { inserted: true, entity: entityOrList };
         }
 
-        return await this._collection
+        return await this.collection
             .doc(entityOrList.id.toString())
             .create(schema)
             .then((result) => ({
@@ -129,10 +138,10 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         context?: object
     ): Promise<{ updated: boolean; entity: T } | { updated: boolean; entity: T }[]> {
         if (Array.isArray(entityOrList)) {
-            const transaction = this._client.batch();
+            const transaction = this.db.client.batch();
 
             for (const entity of entityOrList) {
-                transaction.update(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+                transaction.update(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context));
             }
 
             return await transaction.commit().then((result) => {
@@ -145,13 +154,13 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
 
         const schema = await this._toJSON(entityOrList, context);
 
-        if (this._unitOfWork?.isInitialized) {
-            this._unitOfWork.transaction.update(this._collection.doc(entityOrList.id.toString()), schema);
+        if (this.unitOfWork?.isInitialized) {
+            this.unitOfWork.transaction.update(this.collection.doc(entityOrList.id.toString()), schema);
 
             return { updated: true, entity: entityOrList };
         }
 
-        return await this._collection
+        return await this.collection
             .doc(entityOrList.id.toString())
             .update(schema)
             .then((result) => ({
@@ -167,10 +176,10 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         context?: object
     ): Promise<{ saved: boolean; entity: T } | { saved: boolean; entity: T }[]> {
         if (Array.isArray(entityOrList)) {
-            const transaction = this._client.batch();
+            const transaction = this.db.client.batch();
 
             for (const entity of entityOrList) {
-                transaction.set(this._collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+                transaction.set(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context));
             }
 
             return await transaction.commit().then((result) => {
@@ -183,13 +192,13 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
 
         const schema = await this._toJSON(entityOrList, context);
 
-        if (this._unitOfWork?.isInitialized) {
-            this._unitOfWork.transaction.set(this._collection.doc(entityOrList.id.toString()), schema);
+        if (this.unitOfWork?.isInitialized) {
+            this.unitOfWork.transaction.set(this.collection.doc(entityOrList.id.toString()), schema);
 
             return { saved: true, entity: entityOrList };
         }
 
-        return await this._collection
+        return await this.collection
             .doc(entityOrList.id.toString())
             .set(schema)
             .then((result) => ({
@@ -198,37 +207,36 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
             }));
     }
 
-    public delete(entity: T, context?: object): Promise<{ deleted: boolean; entity: T }>;
-    public delete(entities: T[], context?: object): Promise<{ deleted: boolean; entity: T }[]>;
-    public async delete(
-        entityOrList: T | T[],
-        context?: object
-    ): Promise<{ deleted: boolean; entity: T } | { deleted: boolean; entity: T }[]> {
-        if (Array.isArray(entityOrList)) {
-            return await this.deleteById(entityOrList.map((entity) => entity.id.toString())).then((result) => {
-                return result.map((deleted, i) => ({
-                    entity: entityOrList[i],
-                    deleted: deleted,
-                }));
-            });
+    public async delete(predicate: Predicate<T>): Promise<{ total: number }> {
+        const snapshot = await this._filter(this.collection, { where: predicate }).get();
+        if (snapshot.empty) {
+            return { total: 0 };
         }
 
-        const deleted = await this.deleteById(entityOrList.id);
+        if (this.unitOfWork?.isInitialized) {
+            for (const doc of snapshot.docs) {
+                this.unitOfWork.transaction.delete(doc.ref);
+            }
 
-        return {
-            entity: entityOrList,
-            deleted: deleted,
-        };
+            return { total: snapshot.size };
+        }
+
+        const transaction = this.db.client.batch();
+        for (const doc of snapshot.docs) {
+            transaction.delete(doc.ref);
+        }
+
+        return await transaction.commit().then(() => ({ total: snapshot.size }));
     }
 
     public async deleteById(id: string | number): Promise<boolean>;
     public async deleteById(ids: Array<string | number>): Promise<boolean[]>;
     public async deleteById(ids: string | number | Array<string | number>): Promise<boolean | boolean[]> {
         if (Array.isArray(ids)) {
-            const transaction = this._client.batch();
+            const transaction = this.db.client.batch();
 
             for (const id of ids) {
-                transaction.delete(this._collection.doc(id.toString()));
+                transaction.delete(this.collection.doc(id.toString()));
             }
 
             return await transaction.commit().then((result) => {
@@ -236,15 +244,15 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
             });
         }
 
-        if (this._unitOfWork?.isInitialized) {
-            this._unitOfWork.transaction.delete(this._collection.doc(ids.toString()), {
+        if (this.unitOfWork?.isInitialized) {
+            this.unitOfWork.transaction.delete(this.collection.doc(ids.toString()), {
                 exists: true,
             });
 
             return true;
         }
 
-        return await this._collection
+        return await this.collection
             .doc(ids.toString())
             .delete({ exists: true })
             .then((result) => result.writeTime !== null);
@@ -252,9 +260,14 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
 
     protected _filter(query: Query, filter?: Filter<T>) {
         if (filter?.where) {
-            for (const [key, operation, value] of filter.where) {
-                if (operation === "like") {
-                    query = query.orderBy(this._mapper.wrapIdentifier(key)).startAt(value).endAt(`${value}\uf8ff`);
+            for (const predicate of filter.where) {
+                if (typeof predicate === "string") {
+                    continue;
+                }
+
+                const [key, operation, value] = predicate;
+                if (operation === "match") {
+                    query = query.orderBy(this.mapper.wrapIdentifier(key)).startAt(value).endAt(`${value}\uf8ff`);
                     continue;
                 }
 
@@ -266,7 +279,7 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         if (filter?.orderBy) {
             for (const [key, order] of filter.orderBy) {
                 // biome-ignore lint/style/noParameterAssign: <explanation>
-                query = query.orderBy(this._mapper.wrapIdentifier(key), order);
+                query = query.orderBy(this.mapper.wrapIdentifier(key), (order as OrderByDirection) ?? "desc");
             }
         }
 
@@ -275,29 +288,35 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
 
     protected _convertConditionToOperation(
         key: string,
-        operation: Conditions,
+        operation: ComparisonOperator,
         value: any
     ): [string, WhereFilterOp, any] {
         switch (operation) {
             case "=":
             case "==":
-                return [this._mapper.wrapIdentifier(key), "==", value];
+                return [this.mapper.wrapIdentifier(key), "==", value];
             case "!=":
-                return [this._mapper.wrapIdentifier(key), "!=", value];
+                return [this.mapper.wrapIdentifier(key), "!=", value];
             case "<":
-                return [this._mapper.wrapIdentifier(key), "<", value];
+                return [this.mapper.wrapIdentifier(key), "<", value];
             case "<=":
-                return [this._mapper.wrapIdentifier(key), "<=", value];
+                return [this.mapper.wrapIdentifier(key), "<=", value];
             case ">":
-                return [this._mapper.wrapIdentifier(key), ">", value];
+                return [this.mapper.wrapIdentifier(key), ">", value];
             case ">=":
-                return [this._mapper.wrapIdentifier(key), ">=", value];
+                return [this.mapper.wrapIdentifier(key), ">=", value];
             case "in":
-                return [this._mapper.wrapIdentifier(key), "in", value];
-            case "not-in":
-                return [this._mapper.wrapIdentifier(key), "not-in", value];
+                return [this.mapper.wrapIdentifier(key), "in", value];
             case "contains":
-                return [this._mapper.wrapIdentifier(key), "array-contains", value];
+                return [this.mapper.wrapIdentifier(key), "array-contains", value];
+            case "is-null":
+                return [this.mapper.wrapIdentifier(key), "==", null];
+            case "between":
+                throw new Error("Between operation is not supported in Firestore.");
+            case "intersects":
+                throw new Error("Intersects operation is not supported in Firestore.");
+            case "match":
+                throw new Error("Match operation is not supported in Firestore for direct where clauses.");
             default:
                 throw new Error(`Invalid operation ${operation}`);
         }

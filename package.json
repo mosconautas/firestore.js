@@ -31,8 +31,8 @@
     "dependencies": {
         "@google-cloud/firestore": "^7.5.0",
         "@mosconautas/coercion": "^0.0.1-alpha.2",
-        "@mosconautas/data": "^0.0.1-alpha.3",
-        "@mosconautas/database": "^0.0.1-alpha.6",
+        "@mosconautas/data": "^0.0.1-alpha.4",
+        "@mosconautas/database": "^0.0.1-alpha.10",
         "@mosconautas/test": "^0.0.1-alpha.1",
         "@mosconautas/types": "^0.0.1-alpha.3"
     }

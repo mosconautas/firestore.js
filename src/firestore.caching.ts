@@ -1,5 +1,5 @@
 import type { CollectionReference } from "@google-cloud/firestore";
-import { type ICaching, CachingBase } from "@mosconautas/caching";
+import { type ICaching, CachingBase, ItemStat } from "@mosconautas/caching";
 
 export class FirestoreCaching extends CachingBase implements ICaching {
     constructor(private readonly collection: CollectionReference) {
@@ -64,6 +64,16 @@ export class FirestoreCaching extends CachingBase implements ICaching {
             .delete()
             .then(() => true)
             .catch(() => false);
+    }
+
+    public async keys(): Promise<string[]> {
+        throw new Error("Method not implemented.");
+    }
+
+    public async stats(): Promise<{ keys: number; size: number }>;
+    public async stats(key: string): Promise<ItemStat | null>;
+    public async stats(key?: string): Promise<{ keys: number; size: number } | ItemStat | null> {
+        throw new Error("Method not implemented.");
     }
 
     public async clear(): Promise<void> {

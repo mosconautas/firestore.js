@@ -32,4 +32,8 @@ export class FirestoreUnitOfWork implements IUnitOfWork<WriteBatch> {
     public async rollback(): Promise<void> {
         this._batch = undefined;
     }
+
+    public async cancel(): Promise<void> {
+        this._batch = undefined;
+    }
 }
