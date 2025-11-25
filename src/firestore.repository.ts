@@ -1,16 +1,17 @@
-import type {
-    CollectionReference,
-    Firestore,
-    OrderByDirection,
-    Query,
-    WhereFilterOp,
-    WriteBatch,
+import {
+    Filter as FirestoreFilter,
+    type CollectionReference,
+    type Firestore,
+    type OrderByDirection,
+    type Query,
+    type WhereFilterOp,
+    type WriteBatch,
 } from "@google-cloud/firestore";
 import {
     ComparisonOperator,
+    Filter,
     IDatabase,
     RepositoryBase,
-    type Filter,
     type FilterMany,
     type FilterPage,
     type IReadRepository,
@@ -260,20 +261,7 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
 
     protected _filter(query: Query, filter?: Filter<T>) {
         if (filter?.where) {
-            for (const predicate of filter.where) {
-                if (typeof predicate === "string") {
-                    continue;
-                }
-
-                const [key, operation, value] = predicate;
-                if (operation === "match") {
-                    query = query.orderBy(this.mapper.wrapIdentifier(key)).startAt(value).endAt(`${value}\uf8ff`);
-                    continue;
-                }
-
-                // biome-ignore lint/style/noParameterAssign: <explanation>
-                query = query.where(...this._convertConditionToOperation(key, operation, value));
-            }
+            query = query.where(this._convertPredicateToFilter(filter.where));
         }
 
         if (filter?.orderBy) {
@@ -284,6 +272,44 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         }
 
         return query;
+    }
+
+    protected _convertPredicateToFilter(predicate: Predicate<T>): FirestoreFilter[] {
+        const _: FirestoreFilter[] | FirestoreFilter[][] = [];
+
+        for (let i = 0; i < predicate.length; i++) {
+            const condition = predicate[i];
+            if (typeof condition === "string") {
+                continue;
+            }
+
+            _.push(this._convertConditionToOperation(...condition));
+
+            const operator = predicate[i - 1];
+            if (typeof operator === "string") {
+                const right = _.pop()!;
+                const left = _[_.length - 1];
+
+                switch (operator) {
+                    case "||":
+                    case "or":
+                        if (Array.isArray(left)) {
+                            left.push(right);
+                        } else {
+                            _.push([_.pop()!, right]);
+                        }
+                        break;
+                }
+            }
+        }
+
+        return _.map((filter) => {
+            if (Array.isArray(filter)) {
+                return FirestoreFilter.or(...filter);
+            }
+
+            return filter;
+        });
     }
 
     protected _convertConditionToOperation(
