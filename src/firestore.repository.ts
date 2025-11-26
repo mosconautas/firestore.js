@@ -1,10 +1,9 @@
 import {
-    Filter as FirestoreFilter,
+    Filter as FSFilter,
     type CollectionReference,
     type Firestore,
     type OrderByDirection,
     type Query,
-    type WhereFilterOp,
     type WriteBatch,
 } from "@google-cloud/firestore";
 import {
@@ -259,13 +258,15 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
             .then((result) => result.writeTime !== null);
     }
 
-    protected _filter(query: Query, filter?: Filter<T>) {
-        if (filter?.where) {
-            query = query.where(this._convertPredicateToFilter(filter.where));
+    protected _filter(query: Query, filters?: Filter<T>) {
+        if (filters?.where) {
+            for (const filter of this._convertPredicateToFilter(filters.where)) {
+                query = query.where(filter);
+            }
         }
 
-        if (filter?.orderBy) {
-            for (const [key, order] of filter.orderBy) {
+        if (filters?.orderBy) {
+            for (const [key, order] of filters.orderBy) {
                 // biome-ignore lint/style/noParameterAssign: <explanation>
                 query = query.orderBy(this.mapper.wrapIdentifier(key), (order as OrderByDirection) ?? "desc");
             }
@@ -274,8 +275,8 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         return query;
     }
 
-    protected _convertPredicateToFilter(predicate: Predicate<T>): FirestoreFilter[] {
-        const _: FirestoreFilter[] | FirestoreFilter[][] = [];
+    protected _convertPredicateToFilter(predicate: Predicate<T>): FSFilter[] {
+        const filters: FSFilter[] = [];
 
         for (let i = 0; i < predicate.length; i++) {
             const condition = predicate[i];
@@ -283,12 +284,12 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
                 continue;
             }
 
-            _.push(this._convertConditionToOperation(...condition));
+            filters.push(this._convertConditionToOperation(...condition));
 
             const operator = predicate[i - 1];
             if (typeof operator === "string") {
-                const right = _.pop()!;
-                const left = _[_.length - 1];
+                const right = filters.pop()!;
+                const left = filters[filters.length - 1];
 
                 switch (operator) {
                     case "||":
@@ -296,47 +297,49 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
                         if (Array.isArray(left)) {
                             left.push(right);
                         } else {
-                            _.push([_.pop()!, right]);
+                            filters.push([filters.pop()!, right]);
                         }
                         break;
+                    case "&&":
+                    case "and":
+                        filters.push(right);
+                        break;
+                    default:
+                        throw new Error(`Invalid operator ${operator}`);
                 }
             }
         }
 
-        return _.map((filter) => {
+        return filters.map((filter) => {
             if (Array.isArray(filter)) {
-                return FirestoreFilter.or(...filter);
+                return FSFilter.or(...filter);
             }
 
             return filter;
         });
     }
 
-    protected _convertConditionToOperation(
-        key: string,
-        operation: ComparisonOperator,
-        value: any
-    ): [string, WhereFilterOp, any] {
+    protected _convertConditionToOperation(key: string, operation: ComparisonOperator, value: any): FSFilter {
         switch (operation) {
             case "=":
             case "==":
-                return [this.mapper.wrapIdentifier(key), "==", value];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), "==", value);
             case "!=":
-                return [this.mapper.wrapIdentifier(key), "!=", value];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), "!=", value);
             case "<":
-                return [this.mapper.wrapIdentifier(key), "<", value];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), "<", value);
             case "<=":
-                return [this.mapper.wrapIdentifier(key), "<=", value];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), "<=", value);
             case ">":
-                return [this.mapper.wrapIdentifier(key), ">", value];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), ">", value);
             case ">=":
-                return [this.mapper.wrapIdentifier(key), ">=", value];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), ">=", value);
             case "in":
-                return [this.mapper.wrapIdentifier(key), "in", value];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), "in", value);
             case "contains":
-                return [this.mapper.wrapIdentifier(key), "array-contains", value];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), "array-contains", value);
             case "is-null":
-                return [this.mapper.wrapIdentifier(key), "==", null];
+                return FSFilter.where(this.mapper.wrapIdentifier(key), "==", null);
             case "between":
                 throw new Error("Between operation is not supported in Firestore.");
             case "intersects":
