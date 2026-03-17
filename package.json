@@ -21,6 +21,7 @@
         "format": "npx @biomejs/biome format --write ."
     },
     "devDependencies": {
+        "@swc/core": "^1.15.18",
         "@swc/jest": "^0.2.27",
         "@types/jest": "^29.5.6",
         "@types/node": "^20.4.4",
@@ -30,9 +31,10 @@
     },
     "dependencies": {
         "@google-cloud/firestore": "^7.5.0",
+        "@mosconautas/caching": "^0.0.1-alpha.3",
         "@mosconautas/coercion": "^0.0.1-alpha.2",
         "@mosconautas/data": "^0.0.1-alpha.4",
-        "@mosconautas/database": "^0.0.1-alpha.10",
+        "@mosconautas/database": "^0.0.1-alpha.15",
         "@mosconautas/test": "^0.0.1-alpha.1",
         "@mosconautas/types": "^0.0.1-alpha.3"
     }

@@ -8,17 +8,20 @@ import {
 } from "@google-cloud/firestore";
 import {
     ComparisonOperator,
+    Context,
     Filter,
     IDatabase,
+    MatchKeysAndValues,
+    Page,
     RepositoryBase,
+    TransactionContext,
     type FilterMany,
     type FilterPage,
     type IReadRepository,
-    type IUnitOfWork,
     type IWriteRepository,
-    type Page,
     type Predicate,
 } from "@mosconautas/database";
+import { NestedKeyOf } from "@mosconautas/types";
 import { FirestoreCoerce } from "./firestore.coerce";
 import { FirestoreMapper } from "./firestore.mapper";
 
@@ -26,11 +29,17 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
     extends RepositoryBase<T, S>
     implements IReadRepository<T>, IWriteRepository<T>
 {
+    public get session(): WriteBatch | null {
+        return TransactionContext.get<WriteBatch>() ?? null;
+    }
+    public get hasSession(): boolean {
+        return TransactionContext.hasSession();
+    }
+
     constructor(
         public readonly db: IDatabase<Firestore>,
         public readonly mapper: FirestoreMapper<T, S>,
         public readonly collection: CollectionReference<S>,
-        public readonly unitOfWork?: IUnitOfWork<WriteBatch>
     ) {
         super(mapper);
 
@@ -47,7 +56,7 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         }
 
         return await Promise.all(
-            snapshot.docs.map((doc) => this._toEntity(FirestoreCoerce.instance.toPlainObject<S>(doc)))
+            snapshot.docs.map((doc) => this._toEntity(FirestoreCoerce.instance.toPlainObject<S>(doc))),
         );
     }
 
@@ -71,140 +80,210 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
         return await this._toEntity(FirestoreCoerce.instance.toPlainObject<S>(snapshot.docs[0]));
     }
 
-    public async paginate(filter?: FilterPage<T>): Promise<Page<T>> {
-        const page = Number.isNaN(filter?.page) ? 0 : filter?.page ?? 0;
-        const pageSize = super._resolvePageSize(filter);
+    public async paginate(filters?: FilterPage<T>): Promise<Page<T>> {
+        const page = filters?.page;
+        const pageSize = this._resolvePageSize(filters);
+        const direction = filters?.direction ?? "next";
 
-        let query = this.collection.limit(pageSize);
-        if (page > 0) {
-            query = query.offset(pageSize * page);
+        let query: Query = this._filter(this.collection, {
+            where: filters?.where ?? [],
+            orderBy: [...(filters?.orderBy ?? []), ["id" as any, "asc"]],
+        });
+
+        if (typeof page === "number") {
+            const snapshot = await query
+                .offset(page * pageSize)
+                .limit(pageSize)
+                .get();
+
+            const items = await Promise.all(
+                snapshot.docs.map((doc) => this._toEntity(FirestoreCoerce.instance.toPlainObject<S>(doc))),
+            );
+
+            return new Page<T>({
+                items,
+                pageSize,
+                pageToken: null,
+                nextPageToken: null,
+                prevPageToken: null,
+            });
         }
 
-        const snapshot = await this._filter(query, {
-            where: filter?.where ?? [],
-            orderBy: filter?.orderBy ?? [],
-        }).get();
+        if (filters?.pageToken) {
+            const cursorDoc = await this.collection.doc(filters.pageToken.toString()).get();
 
-        return {
-            total: snapshot.size,
-            data: await Promise.all(
-                snapshot.docs.map((doc) => this._toEntity(FirestoreCoerce.instance.toPlainObject<S>(doc)))
-            ),
-        };
+            if (cursorDoc.exists) {
+                if (direction === "back") {
+                    query = query.endBefore(cursorDoc).limitToLast(pageSize + 1);
+                } else {
+                    query = query.startAfter(cursorDoc).limit(pageSize + 1);
+                }
+            } else {
+                query = query.limit(pageSize + 1);
+            }
+        }
+
+        const snapshot = await query.get();
+        const hasMore = snapshot.size > pageSize;
+
+        const docs = snapshot.docs.slice(0, hasMore ? pageSize : snapshot.docs.length);
+
+        const items = await Promise.all(
+            docs.map((doc) => this._toEntity(FirestoreCoerce.instance.toPlainObject<S>(doc))),
+        );
+
+        const prevPageToken = items.length > 0 ? String(items[0].id) : null;
+        const nextPageToken = items.length > 0 ? String(items[items.length - 1].id) : null;
+
+        return new Page<T>({
+            items: items,
+            pageSize: pageSize,
+            pageToken: filters?.pageToken ?? null,
+            nextPageToken:
+                hasMore && direction === "next"
+                    ? nextPageToken
+                    : direction === "back"
+                      ? (filters?.pageToken ?? null)
+                      : null,
+            prevPageToken:
+                hasMore && direction === "back"
+                    ? prevPageToken
+                    : direction === "next" && filters?.pageToken
+                      ? filters.pageToken
+                      : null,
+        });
     }
 
-    public async insert(entity: T, context?: object): Promise<{ inserted: boolean; entity: T }>;
-    public async insert(entities: T[], context?: object): Promise<{ inserted: boolean; entity: T }[]>;
-    public async insert(
-        entityOrList: T | T[],
-        context?: object
-    ): Promise<{ inserted: boolean; entity: T } | { inserted: boolean; entity: T }[]> {
+    public async count(filter: Filter<T>): Promise<number> {
+        const snapshot = await this._filter(this.collection, filter).count().get();
+
+        return snapshot.data().count;
+    }
+
+    public async insert(entity: T, context?: Context): Promise<T>;
+    public async insert(entities: T[], context?: Context): Promise<T[]>;
+    public async insert(entityOrList: T | T[], context?: Context): Promise<T | T[]> {
         if (Array.isArray(entityOrList)) {
-            const transaction = this.db.client.batch();
+            const session = this.session ?? this.db.driver.batch();
 
             for (const entity of entityOrList) {
-                transaction.create(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+                session.create(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context));
             }
 
-            return await transaction.commit().then((result) => {
-                return result.map((x, i) => ({
-                    entity: entityOrList[i],
-                    inserted: x.writeTime !== null,
-                }));
+            if (this.hasSession) {
+                return entityOrList;
+            }
+
+            return await session.commit().then(() => {
+                return entityOrList;
             });
         }
 
         const schema = await this._toJSON(entityOrList, Object.assign({ isCreate: true }, context));
-
-        if (this.unitOfWork?.isInitialized) {
-            this.unitOfWork.transaction.create(this.collection.doc(entityOrList.id.toString()), schema);
-
-            return { inserted: true, entity: entityOrList };
+        if (this.hasSession) {
+            this.session!.create(this.collection.doc(entityOrList.id.toString()), schema);
+            return entityOrList;
         }
 
         return await this.collection
             .doc(entityOrList.id.toString())
             .create(schema)
-            .then((result) => ({
-                entity: entityOrList,
-                inserted: result.writeTime !== null,
-            }));
+            .then(() => entityOrList);
     }
 
-    public update(entity: T, context?: object): Promise<{ updated: boolean; entity: T }>;
-    public update(entities: T[], context?: object): Promise<{ updated: boolean; entity: T }[]>;
-    public async update(
-        entityOrList: T | T[],
-        context?: object
-    ): Promise<{ updated: boolean; entity: T } | { updated: boolean; entity: T }[]> {
+    public async update(entity: T, context?: Context): Promise<T>;
+    public async update(entities: T[], context?: Context): Promise<T[]>;
+    public async update(entityOrList: T | T[], context?: Context): Promise<T | T[]> {
         if (Array.isArray(entityOrList)) {
-            const transaction = this.db.client.batch();
+            const session = this.session ?? this.db.driver.batch();
 
             for (const entity of entityOrList) {
-                transaction.update(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+                session.set(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context), {
+                    merge: context?.merge,
+                });
             }
 
-            return await transaction.commit().then((result) => {
-                return result.map((x, i) => ({
-                    entity: entityOrList[i],
-                    updated: x.writeTime !== null,
-                }));
+            if (this.hasSession) {
+                return entityOrList;
+            }
+
+            return await session.commit().then(() => {
+                return entityOrList;
             });
         }
 
         const schema = await this._toJSON(entityOrList, context);
-
-        if (this.unitOfWork?.isInitialized) {
-            this.unitOfWork.transaction.update(this.collection.doc(entityOrList.id.toString()), schema);
-
-            return { updated: true, entity: entityOrList };
+        if (this.hasSession) {
+            this.session!.set(this.collection.doc(entityOrList.id.toString()), schema, { merge: context?.merge });
+            return entityOrList;
         }
 
         return await this.collection
             .doc(entityOrList.id.toString())
-            .update(schema)
-            .then((result) => ({
-                entity: entityOrList,
-                updated: result.writeTime !== null,
-            }));
+            .set(schema, { merge: context?.merge })
+            .then(() => entityOrList);
     }
 
-    public save(entity: T, context?: any): Promise<{ saved: boolean; entity: T }>;
-    public save(entities: T[], context?: any): Promise<{ saved: boolean; entity: T }[]>;
-    public async save(
-        entityOrList: T | T[],
-        context?: object
-    ): Promise<{ saved: boolean; entity: T } | { saved: boolean; entity: T }[]> {
+    public async upsert(entity: T, context?: any): Promise<T>;
+    public async upsert(entities: T[], context?: any): Promise<T[]>;
+    public async upsert(entityOrList: T | T[], context?: Context): Promise<T | T[]> {
         if (Array.isArray(entityOrList)) {
-            const transaction = this.db.client.batch();
+            const session = this.session ?? this.db.driver.batch();
 
             for (const entity of entityOrList) {
-                transaction.set(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context));
+                session.set(this.collection.doc(entity.id.toString()), await this._toJSON(entity, context), {
+                    merge: context?.merge,
+                });
             }
 
-            return await transaction.commit().then((result) => {
-                return result.map((x, i) => ({
-                    entity: entityOrList[i],
-                    saved: x.writeTime !== null,
-                }));
+            if (this.hasSession) {
+                return entityOrList;
+            }
+
+            return await session.commit().then(() => {
+                return entityOrList;
             });
         }
 
         const schema = await this._toJSON(entityOrList, context);
-
-        if (this.unitOfWork?.isInitialized) {
-            this.unitOfWork.transaction.set(this.collection.doc(entityOrList.id.toString()), schema);
-
-            return { saved: true, entity: entityOrList };
+        if (this.hasSession) {
+            this.session!.set(this.collection.doc(entityOrList.id.toString()), schema, { merge: context?.merge });
+            return entityOrList;
         }
 
         return await this.collection
             .doc(entityOrList.id.toString())
-            .set(schema)
-            .then((result) => ({
-                entity: entityOrList,
-                saved: result.writeTime !== null,
-            }));
+            .set(schema, { merge: context?.merge })
+            .then(() => entityOrList);
+    }
+
+    public async set(
+        predicate: Predicate<T>,
+        schema: MatchKeysAndValues<T>,
+        context?: any,
+    ): Promise<{ total: number }> {
+        const snapshot = await this._filter(this.collection, { where: predicate }).get();
+        if (snapshot.empty) {
+            return { total: 0 };
+        }
+
+        const mappedSchema: Record<string, any> = {};
+        for (const k in schema) {
+            mappedSchema[this.mapper.wrapIdentifier(k)] = schema[k as NestedKeyOf<T>];
+        }
+
+        const session = this.session ?? this.db.driver.batch();
+        for (const doc of snapshot.docs) {
+            this.session!.set(doc.ref, mappedSchema, { merge: context?.merge });
+        }
+
+        if (this.hasSession) {
+            return { total: snapshot.size };
+        }
+
+        return await session.commit().then(() => {
+            return { total: snapshot.size };
+        });
     }
 
     public async delete(predicate: Predicate<T>): Promise<{ total: number }> {
@@ -213,48 +292,45 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
             return { total: 0 };
         }
 
-        if (this.unitOfWork?.isInitialized) {
-            for (const doc of snapshot.docs) {
-                this.unitOfWork.transaction.delete(doc.ref);
-            }
+        const session = this.session ?? this.db.driver.batch();
+        for (const doc of snapshot.docs) {
+            this.session!.delete(doc.ref);
+        }
 
+        if (this.hasSession) {
             return { total: snapshot.size };
         }
 
-        const transaction = this.db.client.batch();
-        for (const doc of snapshot.docs) {
-            transaction.delete(doc.ref);
-        }
-
-        return await transaction.commit().then(() => ({ total: snapshot.size }));
+        return await session.commit().then(() => ({ total: snapshot.size }));
     }
 
     public async deleteById(id: string | number): Promise<boolean>;
     public async deleteById(ids: Array<string | number>): Promise<boolean[]>;
     public async deleteById(ids: string | number | Array<string | number>): Promise<boolean | boolean[]> {
         if (Array.isArray(ids)) {
-            const transaction = this.db.client.batch();
+            const session = this.session ?? this.db.driver.batch();
 
             for (const id of ids) {
-                transaction.delete(this.collection.doc(id.toString()));
+                session.delete(this.collection.doc(id.toString()));
             }
 
-            return await transaction.commit().then((result) => {
+            if (this.hasSession) {
+                return ids.map(() => true);
+            }
+
+            return await session.commit().then((result) => {
                 return result.map((x) => x.writeTime !== null);
             });
         }
 
-        if (this.unitOfWork?.isInitialized) {
-            this.unitOfWork.transaction.delete(this.collection.doc(ids.toString()), {
-                exists: true,
-            });
-
+        if (this.hasSession) {
+            this.session!.delete(this.collection.doc(ids.toString()));
             return true;
         }
 
         return await this.collection
             .doc(ids.toString())
-            .delete({ exists: true })
+            .delete()
             .then((result) => result.writeTime !== null);
     }
 

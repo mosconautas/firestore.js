@@ -2,28 +2,28 @@ import { Firestore, type CollectionReference, type DocumentData, type Settings }
 import { IDatabase } from "@mosconautas/database";
 
 export class FirestoreDatabase implements IDatabase<Firestore, Settings> {
-    private _client: Firestore | null;
-    public get client() {
-        if (!this._client) {
+    private _driver: Firestore | null;
+    public get driver() {
+        if (!this._driver) {
             throw new Error("Firestore is not initialized or not installed dependencies '@google-cloud/firestore'");
         }
 
-        return this._client;
+        return this._driver;
     }
 
     constructor() {
-        this._client = null;
+        this._driver = null;
     }
 
-    public async initialize(settings?: Settings) {
-        this._client = new Firestore(settings);
+    public async config(settings?: Settings) {
+        this._driver = new Firestore(settings);
     }
 
     public collection<T = DocumentData>(path: string): CollectionReference<T> {
-        return this.client.collection(path) as CollectionReference<T>;
+        return this.driver.collection(path) as CollectionReference<T>;
     }
 
     public batch() {
-        return this.client.batch();
+        return this.driver.batch();
     }
 }
