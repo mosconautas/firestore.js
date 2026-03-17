@@ -10,6 +10,7 @@ import {
     ComparisonOperator,
     Filter,
     IDatabase,
+    MatchKeysAndValues,
     RepositoryBase,
     type FilterMany,
     type FilterPage,
@@ -21,6 +22,7 @@ import {
 } from "@mosconautas/database";
 import { FirestoreCoerce } from "./firestore.coerce";
 import { FirestoreMapper } from "./firestore.mapper";
+import { NestedKeyOf } from "@mosconautas/types";
 
 export class FirestoreRepository<T extends { id: string }, S extends object>
     extends RepositoryBase<T, S>
@@ -91,6 +93,12 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
                 snapshot.docs.map((doc) => this._toEntity(FirestoreCoerce.instance.toPlainObject<S>(doc)))
             ),
         };
+    }
+
+    public async count(filter: Filter<T>): Promise<number> {
+        const snapshot = await this._filter(this.collection, filter).count().get();
+
+        return snapshot.data().count;
     }
 
     public async insert(entity: T, context?: object): Promise<{ inserted: boolean; entity: T }>;
@@ -205,6 +213,33 @@ export class FirestoreRepository<T extends { id: string }, S extends object>
                 entity: entityOrList,
                 saved: result.writeTime !== null,
             }));
+    }
+
+    public async set(predicate: Predicate<T>, schema: MatchKeysAndValues<T>, context?: any): Promise<{ updated: boolean; total: number; }> {
+        const snapshot = await this._filter(this.collection, { where: predicate }).get();
+        if (snapshot.empty) {
+            return { updated: false, total: 0 };
+        }
+
+        const mappedSchema: Record<string, any> = {};
+        for (const k in schema) {
+            mappedSchema[this.mapper.wrapIdentifier(k)] = schema[k as NestedKeyOf<T>];
+        }
+
+        if (this.unitOfWork?.isInitialized) {
+            for (const doc of snapshot.docs) {
+                this.unitOfWork.transaction.update(doc.ref, mappedSchema);
+            }
+
+            return { updated: true, total: snapshot.size };
+        }
+
+        const transaction = this.db.client.batch();
+        for (const doc of snapshot.docs) {
+            transaction.update(doc.ref, mappedSchema);
+        }
+
+        return await transaction.commit().then(() => ({ updated: true, total: snapshot.size }));
     }
 
     public async delete(predicate: Predicate<T>): Promise<{ total: number }> {
