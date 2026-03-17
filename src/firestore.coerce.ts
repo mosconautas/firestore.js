@@ -1,9 +1,18 @@
+import { Timestamp } from "@google-cloud/firestore";
 import { PrimitiveCoerce } from "@mosconautas/coercion";
 
 export class FirestoreCoerce extends PrimitiveCoerce {
     public static readonly instance = new FirestoreCoerce();
 
     public override toDate(value: any): Date {
+        if (value === null || value === undefined) {
+            throw new Error(`toDate not convert value "${typeof value}" to date`);
+        }
+
+        if (value instanceof Timestamp) {
+            return value.toDate();
+        }
+
         if ("toDate" in value && typeof value.toDate === "function") {
             return value.toDate();
         }
