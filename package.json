@@ -7,9 +7,13 @@
     "author": "DouglasSerena",
     "description": "This is a firestore plugin of mosconautas",
     "license": "GPL-3.0",
+    "publishConfig": {
+        "access": "public",
+        "registry": "https://registry.npmjs.org"
+    },
     "repository": {
         "type": "git",
-        "url": "git@github.com:mosconautas/firestore.js.git"
+        "url": "git+https://github.com/mosconautas/firestore.js.git"
     },
     "scripts": {
         "build": "tsc -p tsconfig.build.json",
@@ -37,5 +41,9 @@
         "@mosconautas/database": "^0.0.1-alpha.16",
         "@mosconautas/test": "^0.0.1-alpha.1",
         "@mosconautas/types": "^0.0.1-alpha.3"
+    },
+    "homepage": "https://github.com/mosconautas/firestore.js#readme",
+    "bugs": {
+        "url": "https://github.com/mosconautas/firestore.js/issues"
     }
 }

@@ -105,3 +105,10 @@ dist
 
 # Scripts tests
 .scripts
+# Credenciais - nunca versionar
+credentials.json
+auth_info_baileys/
+*.pem
+*.p8
+*.p12
+serviceAccount*.json
